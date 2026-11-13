@@ -139,6 +139,18 @@ WantedBy=multi-user.target
 
 `herdr server` 只运行后台服务，不需要保持 Herdr TUI 窗口开启。
 
+**开机恢复注意事项（Herdr 0.8.2 实测）**：`herdr status server` 即使打印 `status: not running`，退出码仍可能为 `0`。不能以该命令的退出码作为运行状态判断，也不能在监督脚本中使用 `if herdr status server; then ...` 决定是否启动服务。推荐如上直接以 `ExecStart=/root/.local/bin/herdr server` 交由 systemd 管理，并验证实际 Socket 与 `status: running`。如果必须保留包装脚本，其最终应通过 `exec /root/.local/bin/herdr server` 启动主进程，而不是循环等待 `status server` 退出失败。
+
+启动验收：
+
+```bash
+systemctl is-active herdr.service
+herdr status server
+ss -xlpn | grep -F '/root/.config/herdr/herdr.sock'
+```
+
+要求CLI明确报告 `status: running`，且Socket由 `herdr` 监听；仅看到systemd的 `active (running)` 不代表Herdr已就绪。
+
 ### 5.1 创建 Herdr Skill 同步器
 
 创建 `/usr/local/bin/herdr-skill-sync`：
@@ -291,12 +303,18 @@ stop_devspace() {
 
 trap stop_devspace TERM INT
 
-until "$HERDR_BIN" status server >/dev/null 2>&1; do
+# Herdr 0.8.2 的 status server 即使未运行也可能返回 0；检查状态内容和 socket。
+server_ready() {
+    [[ -S "$HERDR_SOCKET_PATH" ]] &&
+        "$HERDR_BIN" status server 2>/dev/null | grep -qx 'status: running'
+}
+
+until server_ready; do
     sleep 1
 done
 
 while true; do
-    if ! "$HERDR_BIN" status server >/dev/null 2>&1; then
+    if ! server_ready; then
         pane_id=""
         sleep 1
         continue
@@ -307,12 +325,17 @@ while true; do
         continue
     fi
 
-    process_info="$("$HERDR_BIN" pane process-info \
-        --pane "$pane_id" 2>/dev/null || true)"
+    if ! process_info="$("$HERDR_BIN" pane process-info \
+        --pane "$pane_id")"; then
+        log "failed to query pane $pane_id process info; retrying"
+        sleep 3
+        continue
+    fi
 
     if ! printf '%s\n' "$process_info" | grep -q 'devspace.*serve'; then
+        # Herdr 创建的空闲 shell 可能是 /bin/sh 或 /bin/bash。
         if printf '%s\n' "$process_info" |
-            grep -q '"cmdline":"/bin/bash"'; then
+            grep -Eq '"cmdline":"/bin/(ba)?sh"'; then
             log "starting DevSpace in pane $pane_id"
             "$HERDR_BIN" pane run "$pane_id" \
                 "cd $PROJECT_ROOT && env DEVSPACE_TRUST_PROXY=1 DEVSPACE_PUBLIC_BASE_URL=$PUBLIC_BASE_URL DEVSPACE_TOOL_MODE=full PATH=$PATH $DEVSPACE_BIN serve" \
@@ -335,10 +358,11 @@ chmod 0755 /usr/local/libexec/devspace-herdr-supervisor
 
 监督器负责：
 
-- 等待 Herdr server 可用。
+- 检查Herdr Socket与明确的 `status: running`，不依赖 `status server` 退出码。
 - 创建或恢复专用 `devspace-mcp` workspace/pane。
 - 在该 pane 中运行 `devspace serve`。
-- DevSpace 退出后重新启动。
+- DevSpace 退出后重新启动（仅在受支持的空闲Shell状态下）。
+- 同时识别 `/bin/sh` 和 `/bin/bash`；`process-info` 查询失败时记录错误并重试，不误判为忙碌。
 - 服务停止时向 DevSpace pane 发送 `Ctrl-C`。
 - 通过持久化 pane ID 避免每次启动重复创建 workspace。
 
@@ -773,6 +797,52 @@ herdr agent read worker --source detection --lines 50
 ```
 
 任务回到 `idle` 后再读取更多历史。
+
+### 重启后故障：Herdr服务显示active，但Socket不存在
+
+现象：`devspace.service`反复报告 `server_not_running`，而 `herdr.service`显示 `active (running)`，主进程却是包装脚本中的 `bash` / `sleep`。
+
+已验证原因：Herdr 0.8.2的 `herdr status server` 输出 `status: not running` 时仍返回退出码 `0`，导致依赖退出码的Herdr监督脚本持续等待、从未执行 `herdr server`。
+
+检查：
+
+```bash
+systemctl status herdr.service -l --no-pager
+systemctl cat herdr.service
+herdr status server
+ss -xlpn | grep herdr
+```
+
+修复：先备份已有监督脚本，确认没有其他真实Herdr实例后，按照第5节使用systemd直接执行 `herdr server`；如果要保留已有脚本，则移除基于 `status server` 退出码的死循环，最终执行 `exec /root/.local/bin/herdr server`。修改后只重启Herdr与DevSpace服务，并按第9节验证。不要直接删除Socket或终止已有Claude任务。
+
+### 重启后故障：DevSpace Pane长期显示busy
+
+现象：Herdr服务和Socket已恢复，但DevSpace日志反复出现 `pane <pane-id> is busy; waiting`，未监听MCP端口。
+
+已验证原因：`herdr pane process-info`对空闲Pane可能返回 `"cmdline":"/bin/sh"`，而旧监督脚本只匹配 `"cmdline":"/bin/bash"`，导致误判。
+
+检查（以下命令不会关闭Pane）：
+
+```bash
+herdr pane process-info --pane <pane-id>
+herdr pane get <pane-id>
+journalctl -u devspace.service -n 30 --no-pager
+```
+
+修复：把匹配表达式改成 `grep -Eq '"cmdline":"/bin/(ba)?sh"'`，按第6节保留明确的进程信息查询失败处理，然后执行：
+
+```bash
+bash -n /usr/local/libexec/devspace-herdr-supervisor
+systemctl restart devspace.service
+herdr pane process-info --pane <pane-id>
+ss -lntp | grep 7676
+```
+
+若Pane确实被其他进程占用，先核实并保护现有任务；不要直接发送Ctrl-C、关闭Pane或删除持久化状态。示例使用文本匹配Herdr CLI的JSON输出，若将来CLI输出结构变化，应优先改为结构化JSON解析。
+
+### 故障恢复验收
+
+按顺序确认：Herdr报告 `status: running`；Socket正常监听；DevSpace Pane前台进程为 `devspace serve`；本机MCP端口监听；ChatGPT可通过公网MCP实际调用 `open_workspace` 并读取工作区。仅凭systemd显示active不足以判断端到端恢复。服务恢复后还应在维护窗口验证一次服务器重启自动恢复。
 
 ## 15. 回滚
 
