@@ -96,6 +96,19 @@ herdr integration install claude
 herdr integration status
 ```
 
+### 4.1 Herdr升级（0.9.5恢复案例）
+
+
+在独立SSH终端执行，不在Herdr管理的Pane内执行：
+
+```bash
+herdr update --handoff
+herdr --version
+herdr integration install claude
+```
+
+Live Handoff是尽量保留Pane进程的迁移机制，并非所有会话无中断的保证。升级前后记录Agent进程及会话状态。Claude集成更新应依据升级程序提示执行。
+
 ## 5. 配置 Herdr headless 服务
 
 本方案同时把当前 Herdr binary 自带的 Agent Skill 同步到 DevSpace 可以发现的全局 Skill 目录：
@@ -228,6 +241,12 @@ ExecStartPre=/usr/local/bin/herdr-skill-sync
 
 ## 6. 创建 DevSpace pane 监督器
 
+Herdr 0.9.5升级恢复案例使用JSON结构化进程检测和pidfd安全停止。以下示例基于实际恢复脚本，保留0.8.2的Socket及状态文本检查，并将部署路径参数化为示例环境。要求Python 3.9+及Linux pidfd支持；安装前验证实际Python API：
+
+```bash
+python3 -c 'import os, signal; assert hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal")'
+```
+
 创建 `/usr/local/libexec/devspace-herdr-supervisor`：
 
 ```bash
@@ -236,6 +255,7 @@ set -u
 
 HERDR_BIN=/root/.local/bin/herdr
 DEVSPACE_BIN=/root/.nvm/versions/node/v22.23.2/bin/devspace
+export DEVSPACE_BIN
 PROJECT_ROOT=/srv/projects
 PUBLIC_BASE_URL=https://devspace.example.com
 STATE_DIR=/var/lib/devspace-herdr
@@ -254,9 +274,53 @@ log() {
     printf '%s devspace-herdr: %s\n' "$(date -Is)" "$*"
 }
 
-valid_pane() {
-    [[ -n "$pane_id" ]] &&
-        "$HERDR_BIN" pane get "$pane_id" >/dev/null 2>&1
+pane_state() {
+    local info
+
+    info="$("$HERDR_BIN" pane process-info \
+        --pane "$pane_id" 2>/dev/null)" || {
+        echo unknown
+        return
+    }
+
+    printf '%s\n' "$info" | python3 -c '
+import json, os, sys
+
+try:
+    p = json.load(sys.stdin)["result"]["process_info"]
+    processes = p["foreground_processes"]
+    shell_pid = p["shell_pid"]
+    target = os.path.realpath(os.environ["DEVSPACE_BIN"])
+
+    def is_devspace(proc):
+        argv = proc.get("argv", [])
+        for i, arg in enumerate(argv[:2]):
+            if (
+                os.path.isabs(arg)
+                and os.path.realpath(arg) == target
+                and argv[i+1:i+2] == ["serve"]
+            ):
+                return True
+        return False
+
+    if any(is_devspace(x) for x in processes):
+        print("devspace")
+    elif (
+        len(processes) == 1
+        and processes[0].get("pid") == shell_pid
+        and processes[0].get("name") in
+            ("bash", "sh", "zsh", "fish", "dash")
+    ):
+        print("idle")
+    elif processes and all(
+        x.get("pid") != shell_pid for x in processes
+    ):
+        print("busy")
+    else:
+        print("unknown")
+except Exception:
+    print("unknown")
+'
 }
 
 ensure_pane() {
@@ -264,12 +328,18 @@ ensure_pane() {
         IFS= read -r pane_id < "$PANE_STATE"
     fi
 
-    if valid_pane; then
+    if [[ -n "$pane_id" ]] &&
+       "$HERDR_BIN" pane get "$pane_id" >/dev/null 2>&1; then
         return 0
     fi
 
     pane_id=""
-    local created
+    create_pane
+}
+
+create_pane() {
+    local created new_id
+
     created="$("$HERDR_BIN" workspace create \
         --cwd "$PROJECT_ROOT" \
         --label devspace-mcp \
@@ -278,35 +348,84 @@ ensure_pane() {
         --env PATH="$PATH" \
         --no-focus)" || return 1
 
-    pane_id="$(printf '%s\n' "$created" |
-        grep -o '"pane_id":"[^"]*"' |
-        head -n 1 |
-        cut -d '"' -f 4)"
-
-    if [[ -z "$pane_id" ]]; then
-        log "unable to parse pane id: $created"
+    new_id="$(printf '%s\n' "$created" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["result"]
+print(r["root_pane"]["pane_id"])
+')" || {
+        log "unable to parse created pane"
         return 1
-    fi
+    }
 
-    printf '%s\n' "$pane_id" >"$PANE_STATE"
-    log "created pane $pane_id"
+    [[ -n "$new_id" ]] || return 1
+
+    printf '%s\n' "$new_id" > "${PANE_STATE}.tmp"
+    mv -f "${PANE_STATE}.tmp" "$PANE_STATE"
+
+    pane_id="$new_id"
+    log "created dedicated pane $pane_id"
+    sleep 3
+}
+
+port_in_use() {
+    ss -H -lnt 'sport = :7676' | grep -q .
 }
 
 stop_devspace() {
     trap - TERM INT
-    if valid_pane; then
-        "$HERDR_BIN" pane send-keys "$pane_id" ctrl+c             >/dev/null 2>&1 || true
+
+    # Do not send Ctrl+C to a pane.
+    # Stop only an identified DevSpace process.
+    if [[ -n "$pane_id" ]]; then
+        local info
+
+        info="$("$HERDR_BIN" pane process-info \
+            --pane "$pane_id" 2>/dev/null || true)"
+
+        printf '%s\n' "$info" | python3 -c '
+import json, os, signal, sys
+
+try:
+    p = json.load(sys.stdin)["result"]["process_info"]
+    target = os.path.realpath(os.environ["DEVSPACE_BIN"])
+
+    for proc in p["foreground_processes"]:
+        pid = int(proc["pid"])
+        fd = os.pidfd_open(pid)
+
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = [
+                    os.fsdecode(x)
+                    for x in f.read().split(b"\0") if x
+                ]
+
+            matched = any(
+                os.path.isabs(arg)
+                and os.path.realpath(arg) == target
+                and argv[i+1:i+2] == ["serve"]
+                for i, arg in enumerate(argv[:2])
+            )
+
+            if matched:
+                signal.pidfd_send_signal(fd, signal.SIGTERM)
+                print(f"Stopped DevSpace PID {pid}")
+        finally:
+            os.close(fd)
+except Exception as e:
+    print(f"Safe stop skipped: {e}", file=sys.stderr)
+' || true
     fi
+
     log "stopped"
     exit 0
 }
 
 trap stop_devspace TERM INT
 
-# Herdr 0.8.2 的 status server 即使未运行也可能返回 0；检查状态内容和 socket。
 server_ready() {
     [[ -S "$HERDR_SOCKET_PATH" ]] &&
-        "$HERDR_BIN" status server 2>/dev/null | grep -qx 'status: running'
+        "$HERDR_BIN" status server 2>/dev/null | grep -qx "status: running"
 }
 
 until server_ready; do
@@ -316,34 +435,51 @@ done
 while true; do
     if ! server_ready; then
         pane_id=""
-        sleep 1
-        continue
-    fi
-
-    if ! ensure_pane; then
-        sleep 2
-        continue
-    fi
-
-    if ! process_info="$("$HERDR_BIN" pane process-info \
-        --pane "$pane_id")"; then
-        log "failed to query pane $pane_id process info; retrying"
         sleep 3
         continue
     fi
 
-    if ! printf '%s\n' "$process_info" | grep -q 'devspace.*serve'; then
-        # Herdr 创建的空闲 shell 可能是 /bin/sh 或 /bin/bash。
-        if printf '%s\n' "$process_info" |
-            grep -Eq '"cmdline":"/bin/(ba)?sh"'; then
-            log "starting DevSpace in pane $pane_id"
-            "$HERDR_BIN" pane run "$pane_id" \
-                "cd $PROJECT_ROOT && env DEVSPACE_TRUST_PROXY=1 DEVSPACE_PUBLIC_BASE_URL=$PUBLIC_BASE_URL DEVSPACE_TOOL_MODE=full PATH=$PATH $DEVSPACE_BIN serve" \
-                >/dev/null
-        else
-            log "pane $pane_id is busy; waiting"
-        fi
+    if ! ensure_pane; then
+        sleep 5
+        continue
     fi
+
+    state="$(pane_state)"
+
+    case "$state" in
+        devspace)
+            # Existing DevSpace process: do not start another.
+            ;;
+
+        idle)
+            if port_in_use; then
+                log "port 7676 already in use; start skipped"
+            else
+                log "starting DevSpace in pane $pane_id"
+
+                "$HERDR_BIN" pane run "$pane_id" \
+                    "cd $PROJECT_ROOT && env DEVSPACE_TRUST_PROXY=1 DEVSPACE_PUBLIC_BASE_URL=$PUBLIC_BASE_URL DEVSPACE_TOOL_MODE=full DEVSPACE_ALLOWED_ROOTS=${DEVSPACE_ALLOWED_ROOTS:-/srv/projects} PATH=$PATH $DEVSPACE_BIN serve" \
+                    >/dev/null || log "pane run failed"
+
+                sleep 5
+            fi
+            ;;
+
+        busy)
+            if port_in_use; then
+                log "port 7676 already in use; allocation skipped"
+            else
+                log "pane $pane_id occupied; preserving existing session"
+
+                create_pane || log "new pane allocation failed"
+                sleep 5
+            fi
+            ;;
+
+        *)
+            log "pane $pane_id state unknown; no action taken"
+            ;;
+    esac
 
     sleep 3 &
     wait $!
@@ -356,15 +492,14 @@ done
 chmod 0755 /usr/local/libexec/devspace-herdr-supervisor
 ```
 
-监督器负责：
+监督器职责：
 
-- 检查Herdr Socket与明确的 `status: running`，不依赖 `status server` 退出码。
-- 创建或恢复专用 `devspace-mcp` workspace/pane。
-- 在该 pane 中运行 `devspace serve`。
-- DevSpace 退出后重新启动（仅在受支持的空闲Shell状态下）。
-- 同时识别 `/bin/sh` 和 `/bin/bash`；`process-info` 查询失败时记录错误并重试，不误判为忙碌。
-- 服务停止时向 DevSpace pane 发送 `Ctrl-C`。
-- 通过持久化 pane ID 避免每次启动重复创建 workspace。
+- 检查Herdr Socket和明确的运行状态，结构化识别DevSpace、空闲Shell、其他进程和未知状态。
+- 保存专用Pane ID；被其他进程占用且7676未监听时创建新Pane，保留旧会话。
+- 未知状态或端口冲突时不接管；仅在空闲Shell启动DevSpace。
+- 停止时通过pidfd绑定进程并复核命令行，仅向DevSpace发送SIGTERM，不向Pane发送Ctrl+C。
+
+现有脚本迁移前必须阅读第14节安全切换说明，不能直接重启仍含无条件Ctrl+C退出逻辑的旧Supervisor。
 
 ## 7. 修改 DevSpace systemd 服务
 
@@ -374,7 +509,7 @@ chmod 0755 /usr/local/libexec/devspace-herdr-supervisor
 Environment=DEVSPACE_ALLOWED_ROOTS=/root
 ```
 
-监督器中不要再次硬编码 `DEVSPACE_ALLOWED_ROOTS`，避免出现 `/root` 与 `/root/project` 两套配置互相覆盖。
+监督器读取Systemd环境中的 `DEVSPACE_ALLOWED_ROOTS` 并显式传给Pane内启动命令；未配置时默认示例项目目录 `/srv/projects`。避免在多个位置硬编码不同授权范围。
 
 需要注意：Herdr workspace/pane 可以被复用，systemd service 的环境变量不一定会出现在已经存在的 pane 进程中。因此还应确认 DevSpace 持久配置中的 `allowedRoots` 与目标值一致：
 
@@ -433,7 +568,7 @@ systemd-analyze verify \
   /etc/systemd/system/devspace.service
 ```
 
-然后启用：
+然后启用（若为旧Supervisor迁移，先执行第14节安全切换流程）：
 
 ```bash
 systemctl daemon-reload
@@ -551,6 +686,8 @@ ps -eo pid,ppid,stat,args |
 DevSpace 的父进程链应落在 Herdr server 管理的 pane shell 下，而不是直接由 systemd 启动。
 
 ### 9.6 重启恢复
+
+仅在已确认无重要运行任务的维护窗口执行；重启Herdr可能终止Pane进程。
 
 ```bash
 systemctl restart herdr.service
@@ -815,30 +952,55 @@ ss -xlpn | grep herdr
 
 修复：先备份已有监督脚本，确认没有其他真实Herdr实例后，按照第5节使用systemd直接执行 `herdr server`；如果要保留已有脚本，则移除基于 `status server` 退出码的死循环，最终执行 `exec /root/.local/bin/herdr server`。修改后只重启Herdr与DevSpace服务，并按第9节验证。不要直接删除Socket或终止已有Claude任务。
 
-### 重启后故障：DevSpace Pane长期显示busy
+### 重启或升级后故障：DevSpace Pane长期显示busy
 
-现象：Herdr服务和Socket已恢复，但DevSpace日志反复出现 `pane <pane-id> is busy; waiting`，未监听MCP端口。
+历史0.8.2案例为空闲Shell返回 `/bin/sh` 而旧脚本只识别 `/bin/bash`；0.9.5案例则是原Pane确实被恢复的Claude占用。两者均应使用第6节结构化检测，不再使用grep匹配进程JSON。
 
-已验证原因：`herdr pane process-info`对空闲Pane可能返回 `"cmdline":"/bin/sh"`，而旧监督脚本只匹配 `"cmdline":"/bin/bash"`，导致误判。
+### 现象与检查
 
-检查（以下命令不会关闭Pane）：
+Systemd显示active，但Supervisor持续输出`pane ... is busy; waiting`，没有DevSpace进程，7676未监听。
 
 ```bash
-herdr pane process-info --pane <pane-id>
-herdr pane get <pane-id>
+systemctl status devspace.service --no-pager -l
 journalctl -u devspace.service -n 30 --no-pager
+pane_id=$(cat /var/lib/devspace-herdr/pane-id)
+herdr pane process-info --pane "$pane_id"
+herdr pane read "$pane_id" --lines 30
+pgrep -af '[d]evspace serve'
+ss -lntp | grep ':7676'
 ```
 
-修复：把匹配表达式改成 `grep -Eq '"cmdline":"/bin/(ba)?sh"'`，按第6节保留明确的进程信息查询失败处理，然后执行：
+Herdr 0.9.5的`pane read`使用位置参数；`pane process-info`使用`--pane`。实际命令语法以本机CLI帮助为准。
+
+### 根因与修复要求
+
+2026-11-26升级后，原专用Pane的前台进程为恢复的Claude会话。旧Supervisor仅检查Pane是否存在，并在忙碌时无限等待；旧退出函数无条件向Pane发送Ctrl+C，可能中断其他Agent。
+
+Supervisor位于`/usr/local/libexec/devspace-herdr-supervisor`，Pane状态位于`/var/lib/devspace-herdr/pane-id`。修复实现应满足：
+
+- 解析`pane process-info`的JSON字段`result.process_info.foreground_processes`及`shell_pid`，区分DevSpace、空闲Shell、其他前台进程和未知状态；识别实际参数`node /usr/local/bin/devspace serve`。
+- 前台为其他进程且7676未被占用时，保留原Pane，使用`workspace create --no-focus`创建独立工作区，解析`result.root_pane.pane_id`并原子更新状态文件。
+- 仅在空闲Shell中启动DevSpace。状态未知或端口已占用时不接管，不发送输入，不结束其他进程。
+- 停止时使用Linux pidfd绑定目标进程，并再次读取`/proc/<pid>/cmdline`确认DevSpace入口及`serve`参数后发送SIGTERM；不再向Pane发送Ctrl+C。要求Python提供`os.pidfd_open`及`signal.pidfd_send_signal`。
+- 端口监听只是启动验证，不能代替MCP调用验证，也不能证明持续健康。
+
+### 安装与切换注意事项
+
+先备份原脚本，对新脚本执行`bash -n`并检查Python pidfd能力，再以原子替换方式安装。若旧Supervisor仍具有无条件Ctrl+C退出逻辑，不能直接执行普通restart或stop。确认其MainPID确为旧Supervisor且Systemd采用`Restart=always`、`KillMode=process`后，才可在获准的维护窗口执行一次性切换：
 
 ```bash
-bash -n /usr/local/libexec/devspace-herdr-supervisor
-systemctl restart devspace.service
-herdr pane process-info --pane <pane-id>
-ss -lntp | grep 7676
+systemctl kill --kill-who=main --signal=SIGKILL devspace.service
 ```
 
-若Pane确实被其他进程占用，先核实并保护现有任务；不要直接发送Ctrl-C、关闭Pane或删除持久化状态。示例使用文本匹配Herdr CLI的JSON输出，若将来CLI输出结构变化，应优先改为结构化JSON解析。
+该命令仅针对旧Supervisor主进程，用于绕过不安全的退出函数；不得用于Herdr Server或Agent。Systemd会记录一次signal失败并自动重启。不要将此命令作为日常重启方式。
+
+### 验证与回滚
+
+检查新专用Pane、DevSpace进程、7676监听、原Agent进程与会话状态，再通过ChatGPT发起实际MCP工作区调用。不得仅以Systemd active作为成功标准。
+
+本次案例中，旧Pane中的Claude PID保持不变，新Pane成功启动DevSpace并恢复7676监听；ChatGPT工作区调用及命令执行恢复。未进行主动停止、重复升级、端口冲突或未知状态的故障注入测试，也未验证所有Agent会话内容的连续性。
+
+如需回滚，先评估备份脚本的退出风险与Pane归属，不能直接恢复旧脚本后重启。优先保留安全退出逻辑并修复具体问题；不要为恢复MCP而重启Herdr或结束现有Agent。
 
 ### 故障恢复验收
 
