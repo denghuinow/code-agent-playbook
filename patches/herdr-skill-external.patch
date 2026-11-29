@@ -1,0 +1,32 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,21 +1,21 @@
+ ---
+ name: herdr
+-description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Requires HERDR_ENV=1."
++description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Supports explicitly targeted calls from outside Herdr via the configured local socket."
+ ---
+ 
+ # Herdr
+ 
+ Herdr organizes terminals into workspaces, tabs, and panes, recognizes coding agents running inside panes, and exposes the current session through the `herdr` CLI.
+ 
+-Before issuing any control command, verify that this agent is running inside a Herdr-managed pane:
++## Caller context (local deployment adaptation)
+ 
+-```bash
+-test "${HERDR_ENV:-}" = 1
+-```
++This installation runs DevSpace independently of Herdr. Do not set or spoof HERDR_ENV or caller IDs.
+ 
+-If the check fails, say that you are not running inside Herdr and stop. Do not inspect or control the focused Herdr session from outside Herdr.
+-
+-When the check passes, the `herdr` binary in `PATH` talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
++- Inside a Herdr-managed pane (HERDR_ENV=1), use the inherited context as described below.
++- Outside Herdr, require explicit user authorization to inspect or control Herdr and verify the configured socket and compatible server using `herdr status server`. Do not start or restart the server automatically.
++- Outside Herdr, discovery is limited to read-only workspace/agent/pane inventory; use returned explicit workspace, tab, pane IDs or unique live agent names for every targeted command. Never use --current, implicit focus, omitted target selectors, or focus-dependent commands. Do not control the focused session as a fallback.
++- Outside Herdr there is no caller pane. Ignore examples below that require a caller pane or inherited IDs; if a concrete target is missing, stop and ask the user. Create new layout only when explicitly requested; preserve existing sessions and use --no-focus where supported.
++- The remaining upstream safety and coordination rules still apply. This is a local adaptation, not the vendor-generated skill. Do not overwrite it with herdr-skill-sync without reviewing upstream changes.
+ 
+ ## Learn the current CLI
+ 

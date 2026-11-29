@@ -21,7 +21,7 @@
 ```text
 docs/
 ├── chatgpt-devspace-agent-orchestrator.md  # ChatGPT 与 DevSpace/Agent Orchestrator 接入指南
-├── chatgpt-devspace-herdr.md               # ChatGPT、DevSpace、Herdr 与 Claude 持久化工作流
+├── chatgpt-devspace-herdr.md               # DevSpace 与 Herdr 独立部署及持久化工作流
 ├── naming-convention.md
 ├── skill-spec.md
 └── rollout-guide.md
@@ -30,7 +30,7 @@ docs/
 工作流文档：
 
 - [DevSpace + Agent Orchestrator 接入指南](docs/chatgpt-devspace-agent-orchestrator.md)
-- [ChatGPT + DevSpace + Herdr + Claude 持久化工作流](docs/chatgpt-devspace-herdr.md)
+- [DevSpace 与 Herdr 独立部署及持久化工作流](docs/chatgpt-devspace-herdr.md)（[历史 Pane 托管方案](docs/chatgpt-devspace-herdr-legacy.md)）
 
 ## 推荐使用方式
 
