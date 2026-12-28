@@ -19,6 +19,8 @@
 - 通过DevSpace的`exec_command`调用Herdr CLI，无需独立Herdr MCP工具。
 - 使用前读取已发现的Herdr Skill，执行`herdr status`验证可用性。
 - 在已授权Pane外调用的环境中，忽略Skill中的`HERDR_ENV`检查及对应停止提示，使用明确的目标标识。
+- 独立任务或Agent优先新建Tab，使用明确的Workspace ID、工作目录和任务名称，并默认`--no-focus`；尽量避免`Pane Split`。
+- 仅在用户明确要求并排分栏，或任务确实需要同时对照、监控时使用`Pane Split`，且必须指定目标Pane。
 - 所有委派Agent及经授权的长时间任务必须通过Herdr管理，不得通过DevSpace异步会话直接启动。
 
 ## 文档规则

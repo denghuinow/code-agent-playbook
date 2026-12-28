@@ -2,7 +2,6 @@
 # Prepare a migration from a reviewed, monolithic DevSpace unit.
 # No live changes by default; apply only from an independent SSH terminal.
 set -euo pipefail
-base=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 usage() {
   echo "Usage: $0 prepare UNIT BACKUP_DIR DEVSPACE_BIN"
   echo "       $0 apply BACKUP_DIR"
@@ -84,9 +83,6 @@ apply|confirm|rollback)
       grep -q 'signal.pidfd_send_signal' /usr/local/libexec/devspace-herdr-supervisor ||
       { echo "Legacy supervisor does not meet minimum safe-stop prerequisite" >&2; exit 1; }
     cp -a /usr/local/libexec/devspace-herdr-supervisor "$dir/supervisor.old"
-    skill=/root/.agents/skills/herdr/SKILL.md
-    [[ -f "$skill" && ! -L "$skill" ]] || { echo "Expected existing root skill"; exit 1; }
-    cp -a "$skill" "$dir/skill.old"
     cp "$0" "$dir/migrate.sh"; chmod 700 "$dir/migrate.sh"
     systemctl show herdr.service -p MainPID -p ActiveEnterTimestamp > "$dir/herdr.before"
     [[ $(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:7676/mcp) == 401 ]]
@@ -100,7 +96,6 @@ apply|confirm|rollback)
       sleep 1
     done
     [[ -z $(ss -H -lnt "sport = :7676") ]]
-    HERDR_SKILL_DEST="$skill" "$base/scripts/herdr-skill-sync.sh"
     install -m 0644 "$dir/devspace.service" "$unit"
     systemctl daemon-reload
     systemctl start devspace.service
@@ -132,7 +127,6 @@ apply|confirm|rollback)
     elif ! cmp -s "$unit" "$dir/devspace.service.old"; then
       echo "Unexpected unit changes; refusing overwrite" >&2; exit 1
     fi
-    cp -a "$dir/skill.old" /root/.agents/skills/herdr/SKILL.md
     systemctl daemon-reload
     systemctl start devspace.service
     touch "$dir/rolled-back"
