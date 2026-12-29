@@ -4,7 +4,7 @@
 
 当前部署采用独立Systemd服务：DevSpace直接运行`devspace serve`，Herdr独立管理持久化终端和Agent会话。MCP仍监听本地TCP 7676，原认证、反向代理及允许访问的工作区根路径保持不变。2026-11-29已在DevSpace 1.1.1、Herdr 0.9.5环境完成切换和只读控制验证。
 
-完整旧方案及原始恢复证据见[历史Pane托管方案](chatgpt-devspace-herdr-legacy.md)。
+完整旧方案及原始恢复证据见[历史Pane托管方案](../archive/chatgpt-devspace-herdr-legacy.md)。
 
 ## 独立运行配置
 
@@ -47,7 +47,7 @@ Herdr Skill由Herdr自身的安装和升级流程管理，保持官方原版。�
 
 ### 自动化迁移（旧单文件Unit）
 
-[迁移脚本](../scripts/devspace-herdr-decouple.sh)仅支持已审查的root部署、7676端口、无drop-in的旧Supervisor Unit，原MCP未认证请求应返回401。其他配置（尤其是历史方案的drop-in）应先人工整理和审查，不直接套用。确认旧Supervisor退出逻辑使用pidfd并仅停止DevSpace；存在无条件Ctrl+C逻辑时不得执行apply。脚本不会自动停止Herdr，也不会自动关闭Pane。执行前记录各工作区及Agent标识并确认无需保留正在进行的DevSpace短时命令。
+[迁移脚本](../../scripts/devspace-herdr-decouple.sh)仅支持已审查的root部署、7676端口、无drop-in的旧Supervisor Unit，原MCP未认证请求应返回401。其他配置（尤其是历史方案的drop-in）应先人工整理和审查，不直接套用。确认旧Supervisor退出逻辑使用pidfd并仅停止DevSpace；存在无条件Ctrl+C逻辑时不得执行apply。脚本不会自动停止Herdr，也不会自动关闭Pane。执行前记录各工作区及Agent标识并确认无需保留正在进行的DevSpace短时命令。
 
 在仓库根目录通过独立SSH终端操作，不通过待重启的MCP连接执行apply：
 
@@ -97,7 +97,7 @@ Live Handoff是尽量保留Pane进程的迁移机制，并非所有会话无中�
 
 ## 历史故障与兼容性
 
-旧Supervisor的Pane占用、pidfd安全停止、Herdr 0.8.2 Socket状态以及长任务PoC等记录，均保留在[历史Pane托管方案](chatgpt-devspace-herdr-legacy.md)。旧方案中的启动、回滚命令不适用于当前架构。
+旧Supervisor的Pane占用、pidfd安全停止、Herdr 0.8.2 Socket状态以及长任务PoC等记录，均保留在[历史Pane托管方案](../archive/chatgpt-devspace-herdr-legacy.md)。旧方案中的启动、回滚命令不适用于当前架构。
 
 
 ## 调度Claude交互会话

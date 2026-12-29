@@ -1,4 +1,4 @@
-> **历史部署记录（非当前推荐）**：本页保留Herdr 0.8.2/0.9.5旧Pane托管方案及修复证据。新部署和迁移请使用[独立Systemd方案](chatgpt-devspace-herdr.md)。不要直接执行本页的启停、安装或回滚命令。
+> **历史部署记录（非当前推荐）**：本页保留Herdr 0.8.2/0.9.5旧Pane托管方案及修复证据。新部署和迁移请使用[独立Systemd方案](../workflows/chatgpt-devspace-herdr.md)。不要直接执行本页的启停、安装或回滚命令。
 
 # ChatGPT + DevSpace + Herdr + Claude 持久化工作流
 
