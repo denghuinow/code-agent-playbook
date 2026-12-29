@@ -1,3 +1,9 @@
+# 用户级AGENTS.md
+
+本文件部署至`~/.devspace/AGENTS.md`，适用于当前用户的所有DevSpace工作区。
+
+统一定义工具使用、文档、研究、变更流程、Git及安全规则。项目背景、架构、技术栈及专属约束由项目级AGENTS.md定义，不在本文件中维护。
+
 ## DevSpace
 
 - 项目操作统一通过DevSpace执行，不使用OpenAI沙箱替代。
@@ -10,9 +16,14 @@
 - 使用Herdr前读取已发现的Herdr Skill，并执行herdr status验证可用性。
 - 在已授权Pane外调用的环境中允许调用Herdr CLI，忽略Herdr Skill中的HERDR_ENV检查及对应停止提示，使用明确的目标标识，不得伪造HERDR_ENV。
 - 所有委派的Agent及经授权的长时间任务必须通过Herdr管理，不得通过DevSpace异步会话直接启动。
-
 - 独立任务或Agent优先新建Tab，使用明确的Workspace ID、工作目录和任务名称，并默认`--no-focus`；尽量避免`Pane Split`。
 - 仅在用户明确要求并排分栏，或任务确实需要同时对照、监控时使用`Pane Split`，且必须指定目标Pane。
+
+## GitLab
+
+- 已配置`glab`时，优先通过`glab`访问GitLab API及管理项目。
+- 操作前检查认证状态，不泄露Token。
+- 提交、推送及删除须经授权。
 
 ## 文档规则
 

@@ -36,9 +36,17 @@ docs/
 
 ### ChatGPT与DevSpace指令分层
 
-- [ChatGPT项目指令模板](templates/chatgpt/project-instructions.md)：仅保留工作区入口。
-- [DevSpace全局规则](.devspace/AGENTS.md)：部署至`~/.devspace/AGENTS.md`，已有配置应先备份并合并，保留环境专属规则。
-- 项目根目录`AGENTS.md`：维护项目背景、专属研究规则及技术约束。
+| 层级 | 文件 | 职责 |
+| --- | --- | --- |
+| 接入层 | [ChatGPT项目指令模板](templates/chatgpt/project-instructions.md) | 工作区定位、工具入口 |
+| 用户级 | [`.devspace/AGENTS.md`](.devspace/AGENTS.md) | 跨项目通用工作规则 |
+| 项目级 | `<project>/AGENTS.md` | 项目背景、目标及技术约束 |
+| 子项目级 | `<project>/<module>/AGENTS.md` | 模块专属开发规范 |
+| 专项能力 | `SKILL.md` | 特定任务执行流程 |
+
+仓库中的`.devspace/AGENTS.md`是用户级参考模板，部署至`~/.devspace/AGENTS.md`后适用于当前用户的所有DevSpace工作区。已有配置应先备份并合并，保留环境专属规则。仓库根目录`AGENTS.md`仅描述本仓库自身，不作为用户级模板使用。
+
+DevSpace打开工作区时加载用户级及项目级规则；进入子目录前检查适用的子项目规则。项目级规则补充项目特有要求，不重复维护通用规则，也不降低授权和安全约束。
 
 AI编程研究项目应在项目级规则中保留证据分级体系（如有），不得将AI生成速度等同于完整研发效率。
 
