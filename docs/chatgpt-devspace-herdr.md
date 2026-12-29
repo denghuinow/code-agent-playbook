@@ -33,7 +33,7 @@ KillMode=control-group
 
 ### Herdr按需调用
 
-本地Herdr Skill位于`/root/.agents/skills/herdr/SKILL.md`，保持Herdr生成的上游原版，不维护本地Skill补丁。DevSpace在Pane外调用Herdr的授权条件、目标标识及`HERDR_ENV`例外由ChatGPT项目指令和`/root/.devspace/AGENTS.md`定义；不得伪造调用方环境。操作时仍须遵守上游Skill的会话保护和Agent协调规则。独立任务优先新建Tab，尽量避免Pane Split。
+本地Herdr Skill位于`/root/.agents/skills/herdr/SKILL.md`，保持Herdr生成的上游原版，不维护本地Skill补丁。DevSpace在Pane外调用Herdr的授权条件、目标标识及`HERDR_ENV`例外由`/root/.devspace/AGENTS.md`定义；不得伪造调用方环境。操作时仍须遵守上游Skill的会话保护和Agent协调规则。独立任务优先新建Tab，尽量避免Pane Split。
 
 ```bash
 herdr status server

@@ -34,6 +34,14 @@ docs/
 
 ## 推荐使用方式
 
+### ChatGPT与DevSpace指令分层
+
+- [ChatGPT项目指令模板](templates/chatgpt/project-instructions.md)：仅保留工作区入口。
+- [DevSpace全局规则](.devspace/AGENTS.md)：部署至`~/.devspace/AGENTS.md`，已有配置应先备份并合并，保留环境专属规则。
+- 项目根目录`AGENTS.md`：维护项目背景、专属研究规则及技术约束。
+
+AI编程研究项目应在项目级规则中保留证据分级体系（如有），不得将AI生成速度等同于完整研发效率。
+
 ### 1. 新项目接入
 
 从 `templates/AGENTS.project.md` 复制到目标项目根目录：
